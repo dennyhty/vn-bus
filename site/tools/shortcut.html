@@ -8,7 +8,7 @@
 </head>
 <body>
   <header>
-    <h1>VN-BUS 捷徑設定（iPhone）</h1>
+    <h1>VN-BUS 捷徑設定（iPhone／Mac）</h1>
     <p class="sub">設定一次之後，在 Vexere 某一班車的訂票頁按「分享」→「VN-BUS」，就會在地圖上看到這班車所有上下車點和時間。</p>
   </header>
   <main>
@@ -40,11 +40,31 @@
       <textarea id="code2" class="code" data-src="results-shortcut.js" readonly></textarea>
       <p class="note muted">如果某班先前已經手動點開過 Details，可能會讀不到，重新整理頁面再跑即可。</p>
     </div>
+    <div class="card">
+      <h3>三、Mac 電腦（Safari 書籤）</h3>
+      <p class="note muted">Mac 上的捷徑常常沒有權限在 Safari 執行 JavaScript，用書籤比較簡單，效果和「VN-BUS 全部班次」一樣，不用任何權限設定。</p>
+      <ol class="steps">
+        <li>在 Safari 按「顯示方式」→「顯示書籤列」。</li>
+        <li>把下面的藍色按鈕拖到書籤列上（不要點它）。</li>
+        <li>在 VN-BUS 搜尋頁用「直接到 Vexere 搜尋班次」打開 Vexere，或自己在 Vexere 搜尋好，在班次列表頁按書籤列上的「VN-BUS 全部班次」。</li>
+      </ol>
+      <p><a id="bookmarklet" class="btn" href="#" onclick="return false">VN-BUS 全部班次</a> <span class="muted">← 拖到書籤列</span></p>
+      <p class="note muted">如果拖不動：先把任意網頁加入書籤，在書籤列上按右鍵「編輯網址」，貼上 <button type="button" id="copyBm">複製書籤網址</button> <span class="muted copied"></span> 複製的內容。程式更新後要重新拖一次。</p>
+    </div>
     <p class="note muted">兩段程式都只讀你已經打開的頁面，不會另外向 Vexere 要資料；班次資料放在網址裡交給 VN-BUS，VN-BUS 不保存任何資料。</p>
   </main>
   <script>
     document.querySelectorAll("textarea[data-src]").forEach(async (ta) => {
       ta.value = await (await fetch(ta.dataset.src)).text();
+    });
+    // Bookmarklet: the same all-trips code, run by a tap on the bookmarks bar (Mac Safari).
+    fetch("results-shortcut.js").then((r) => r.text()).then((code) => {
+      const href = "javascript:" + encodeURIComponent(code);
+      document.getElementById("bookmarklet").href = href;
+      document.getElementById("copyBm").onclick = async (e) => {
+        try { await navigator.clipboard.writeText(href); } catch {}
+        e.target.nextElementSibling.textContent = "已複製";
+      };
     });
     document.querySelectorAll("button[data-copy]").forEach((btn) =>
       btn.addEventListener("click", async () => {
