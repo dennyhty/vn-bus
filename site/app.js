@@ -488,6 +488,28 @@
   }
   document.querySelectorAll(".tsel").forEach(buildTimePicker);
 
+  // ---------- open Vexere's own search results (desktop layout) for the Shortcut ----------
+  // Vexere keeps the date and filters in the URL (date=DD-MM-YYYY, times=HH:MM-HH:MM[,..], sort=time:asc),
+  // and its time slider moves in 30-minute steps, so the selects do too.
+  const SLOTS = Array.from({ length: 49 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
+  $("vxFrom").innerHTML = SLOTS.slice(0, 48).map((t) => `<option>${t}</option>`).join("");
+  $("vxTo").innerHTML = SLOTS.slice(1).map((t) => `<option>${t}</option>`).join("");
+  $("vxTo").value = "24:00";
+  $("vxDate").value = vietnamToday();
+  function vexereSearchURL(path, date, from, to) {
+    const [y, m, d] = date.split("-");
+    const ranges = from < to ? [`${from}-${to}`] : [`${from}-24:00`, `00:00-${to}`].filter((r) => !/^(\d\d:\d\d)-\1$/.test(r));
+    const q = `date=${d}-${m}-${y}` + (ranges[0] === "00:00-24:00" ? "" : `&times=${encodeURIComponent(ranges.join(","))}&sort=${encodeURIComponent("time:asc")}`);
+    return `https://vexere.com/en-US/${path}?${q}`;
+  }
+  $("vxSearch").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const path = selectedPath();
+    if (!path) return setStatus("請先在上面從建議清單選擇出發地和目的地。", true);
+    setStatus("");
+    location.href = vexereSearchURL(path, $("vxDate").value || vietnamToday(), $("vxFrom").value, $("vxTo").value);
+  });
+
   // ---------- wiring ----------
   $("search").addEventListener("submit", search);
   $("from").addEventListener("input", updateHints);
