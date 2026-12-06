@@ -1,7 +1,7 @@
-// Runs on a dated Vexere search-results page (desktop layout), as an iOS Shortcuts "Run JavaScript on
-// Web Page" action or as a bookmarklet. For each trip on the page it opens Details > Pick-up/Drop-off,
-// the same as a person tapping it, one trip at a time, and keeps the stop list the page itself
-// receives. Nothing is requested by this script. When done it offers a button that opens all trips in
+// Runs on a dated Vexere search-results page, as an iOS Shortcuts "Run JavaScript on Web Page" action or as
+// a bookmarklet. Desktop layout: for each trip it opens Details > Pick-up/Drop-off, the same as a person
+// tapping it, and keeps the stop list the page itself receives. Phone layout (no Details): it loads every
+// trip by scrolling, then reads each trip's booking page in turn (see mobileWorker). When done it offers a button that opens all trips in
 // VN-BUS in a new tab, with the data in the link's # part.
 (function () {
   var SITE = "https://dennyhty.github.io/vn-bus/trip.html";
@@ -99,11 +99,145 @@
     });
   }, 100);
 
+  // Pack the trips into the VN-BUS link and offer the button (window.open needs the tap).
+  var finish = async function (data, text) {
+    var bytes = new TextEncoder().encode(JSON.stringify(data));
+    var b64 = function (u8) {
+      var s = "";
+      for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+      return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    };
+    var url = SITE + "#d=" + b64(bytes);
+    if (window.CompressionStream) {
+      try {
+        var buf = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
+        url = SITE + "#z=" + b64(new Uint8Array(buf));
+      } catch (e) {}
+    }
+    say(text);
+    btn.style.display = "block";
+    btn.onclick = function () { window.open(url, "_blank"); };
+    window.__vnbusRunning = false;
+  };
+
+  // ---------- mobile layout ----------
+  // The phone layout has no Details buttons: tapping a trip opens its booking page, and that page's HTML
+  // (__NEXT_DATA__ bookingReducer.areaPoints) holds the trip's stops. So: scroll until the list stops growing,
+  // then read each trip's booking page one at a time, with a pause between them. Runs in the page itself
+  // (Shortcuts code can't see the page's redux store) and hands progress and the result back through the DOM.
+  var mobileWorker = async function () {
+    var root = document.documentElement;
+    var tell = function (t) { root.setAttribute("data-vnbus-progress", t); };
+    var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    var hhmm = function (t) { var m = /(\d{1,2}):(\d{2})/.exec(String(t || "").replace(/^.*T/, "")); return m ? ("0" + m[1]).slice(-2) + ":" + m[2] : ""; };
+    var nextData = function (html) {
+      var m = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+      return m ? JSON.parse(m[1]) : null;
+    };
+    var store = window.__NEXT_REDUX_STORE__;
+    var state = function () { try { return store.getState(); } catch (e) { return null; } };
+    var first = [];
+    try { first = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.initialState.routeReducer.trips || []; } catch (e) {}
+    var list = function () { var s = state(); return (s && s.routeReducer && s.routeReducer.trips) || first; };
+
+    // 1. Load every trip: the list grows when the page is scrolled to the bottom.
+    // Loading can be slow: stop only after 3 rounds of 8 s each bring nothing new.
+    for (var still = 0, round = 0; still < 3 && round < 40; round++) {
+      var had = list().length;
+      tell("載入全部班次…（目前 " + had + " 班）");
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      var grew = false;
+      for (var w = 0; w < 80 && !grew; w++) {
+        await sleep(100);
+        grew = list().length > had;
+        if (w % 20 === 19) window.scrollTo(0, document.documentElement.scrollHeight); // nudge again
+      }
+      still = grew ? 0 : still + 1;
+    }
+    window.scrollTo(0, 0);
+    var trips = list().slice();
+
+    // 2. The booking page path is /<lang>/ticketbooking/<tripCode>/ONLINE/<fare>/1/<from area>/<to area>.
+    var lang = (/^\/([a-z]{2}-[A-Z]{2})\//.exec(location.pathname) || [])[1] || "en-US";
+    var rr = (state() || {}).routeReducer || {};
+    var areas = [(rr.from || {}).id || ((rr.routeQuery || {}).filter || {}).from || 1, (rr.to || {}).id || ((rr.routeQuery || {}).filter || {}).to || 1];
+    var pin = new URL(location.href);
+    pin.searchParams.delete("pinned_trips");
+    pin.hash = "";
+    var out = [], failed = 0, calling = 0, stopped = "";
+    var pts = function (list) {
+      return (list || []).filter(function (p) { return !p.hidden; }).map(function (p) {
+        var a = p.areaDetail || {};
+        var r = function (x) { return x == null ? null : Math.round(x * 1e5) / 1e5; };
+        return [p.english_name || a.english_name || p.name || "", p.address || p.postMergerAddress || "", hhmm(p.time || p.real_time),
+          r(a.latitude), r(a.longitude), p.surcharge || 0, p.is_transfer || p.transfer ? 1 : 0];
+      });
+    };
+    for (var i = 0; i < trips.length; i++) {
+      var t = trips[i];
+      // Phone-booking trips ("Call" instead of "Book") have no stop list on their booking page.
+      if (t.bookingType === "CALLING") { calling++; continue; }
+      tell("讀取第 " + (i + 1) + " / " + trips.length + " 班的上下車點…");
+      var path = "/" + lang + "/ticketbooking/" + t.tripCode + "/ONLINE/" + (t.fareLarge || t.fare || 0) + "/1/" + areas.join("/") +
+        "?config=ONLINE&available_seats=" + (t.numberSeatAvailable || 0);
+      var ap = null;
+      try {
+        var res = await fetch(path, { credentials: "include" });
+        if (res.status === 403 || res.status === 429) { stopped = "Vexere 回應 " + res.status + "，先停下來"; break; }
+        var nd = nextData(await res.text());
+        ap = nd && nd.props.initialState.bookingReducer.areaPoints;
+      } catch (e) {}
+      if (!ap || !(ap.pickupPoints || []).length) failed++;
+      else out.push({
+        op: t.busName || t.companyName || "",
+        veh: t.vehicleTypeStr || "",
+        dep: hhmm(t.fromTime),
+        arr: hhmm(t.toTime || t.arrival_time),
+        fare: t.fareLarge || t.originalFare || 0,
+        seats: t.numberSeatAvailable,
+        url: t.idIndex ? pin.href + (pin.search ? "&" : "?") + "pinned_trips=" + t.idIndex : "",
+        p: pts(ap.pickupPoints),
+        d: pts(ap.dropOffPoints),
+      });
+      if (i < trips.length - 1) await sleep(700);
+    }
+    var el = document.createElement("script");
+    el.type = "application/json";
+    el.id = "vnbus-mobile-result";
+    el.textContent = JSON.stringify({ trips: out, total: trips.length, failed: failed, calling: calling, stopped: stopped });
+    root.appendChild(el);
+  };
+
+  var runMobile = async function () {
+    var start = Date.now();
+    var tag = document.createElement("script");
+    tag.textContent = "(" + mobileWorker + ")();";
+    document.documentElement.appendChild(tag);
+    tag.remove();
+    if (!document.documentElement.getAttribute("data-vnbus-progress")) mobileWorker(); // page refused the tag
+    var res = await waitFor(function () {
+      if (!document.body.contains(box)) return {};
+      say(document.documentElement.getAttribute("data-vnbus-progress") || "準備中…");
+      return document.getElementById("vnbus-mobile-result");
+    }, 15 * 60 * 1000);
+    if (!res || !res.textContent) return;
+    var r = JSON.parse(res.textContent);
+    res.remove();
+    document.documentElement.removeAttribute("data-vnbus-progress");
+    r.trips.sort(function (a, b) { return a.dep < b.dep ? -1 : 1; });
+    if (!r.trips.length) { say("沒有讀到任何班次的上下車點。" + (r.stopped || "請重新整理這一頁再試一次。")); window.__vnbusRunning = false; return; }
+    await finish({ v: 2, url: location.href, date: new URLSearchParams(location.search).get("date") || "", trips: r.trips },
+      "完成：讀到 " + r.trips.length + " / " + r.total + " 班的上下車點，共 " + Math.round((Date.now() - start) / 1000) + " 秒。" +
+      (r.stopped ? " " + r.stopped + "。" : (r.calling ? " 有 " + r.calling + " 班是電話訂位，Vexere 沒有提供上下車點。" : "") + (r.failed ? " 有 " + r.failed + " 班讀不到。" : "")));
+  };
+
   var trips = [];
   try { trips = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.initialState.routeReducer.trips || []; } catch (e) {}
   var buttons = Array.prototype.slice.call(document.querySelectorAll("button.btn-detail"));
   if (!buttons.length) {
-    say("找不到班次的 Details 按鈕。請確認這是有日期的搜尋結果頁；手機上請先在 Safari 選「要求桌面版網站」再試。");
+    if (trips.length && trips[0].tripCode) { runMobile(); return; } // phone layout
+    say("找不到班次。請確認這是有日期的 Vexere 搜尋結果頁。");
+    window.__vnbusRunning = false;
     return;
   }
 
@@ -203,7 +337,7 @@
       var had = count();
       say("載入更多班次…（目前 " + had + " 班）");
       seeMore.click();
-      if (!(await waitFor(function () { return count() > had; }, 6000))) break;
+      if (!(await waitFor(function () { return count() > had; }, 10000))) break;
     }
     buttons = Array.prototype.slice.call(document.querySelectorAll("button.btn-detail"));
     // Close any Details left open, so each click below opens its trip.
@@ -280,26 +414,10 @@
     data.trips.sort(function (a, b) { return a.dep < b.dep ? -1 : 1; });
     if (!data.trips.length) { say("沒有收到任何班次的上下車點。請重新整理這一頁再試一次。"); return; }
 
-    var bytes = new TextEncoder().encode(JSON.stringify(data));
-    var b64 = function (u8) {
-      var s = "";
-      for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
-      return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    };
-    var url = SITE + "#d=" + b64(bytes);
-    if (window.CompressionStream) {
-      try {
-        var buf = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
-        url = SITE + "#z=" + b64(new Uint8Array(buf));
-      } catch (e) {}
-    }
     var linked = data.trips.filter(function (x) { return x.url; }).length;
     var sec = function (ms) { return (ms / 1000 / buttons.length).toFixed(1); };
-    say("完成：讀到 " + data.trips.length + " / " + buttons.length + " 班的上下車點，共 " + Math.round((Date.now() - start) / 1000) + " 秒（每班平均：等分頁 " + sec(spent[0]) + "、等資料 " + sec(spent[1]) + "、等時間 " + sec(spent[2]) + " 秒）。" +
+    await finish(data, "完成：讀到 " + data.trips.length + " / " + buttons.length + " 班的上下車點，共 " + Math.round((Date.now() - start) / 1000) + " 秒（每班平均：等分頁 " + sec(spent[0]) + "、等資料 " + sec(spent[1]) + "、等時間 " + sec(spent[2]) + " 秒）。" +
       (!linked ? " 每班都找不到直接連結（欄位：" + Object.keys(trips[0] || {}).slice(0, 40).join(",") + "）" :
         linked < data.trips.length ? " 有 " + (data.trips.length - linked) + " 班沒有直接連結，會回搜尋結果頁。" : ""));
-    btn.style.display = "block";
-    btn.onclick = function () { window.open(url, "_blank"); };
-    window.__vnbusRunning = false;
   })();
 })();

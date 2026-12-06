@@ -74,9 +74,17 @@
   }
   const vietnamToday = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 
-  function setStatus(text, isError) {
+  function setStatus(text, isError, link) {
     $("status").textContent = text;
     $("status").classList.toggle("error", !!isError);
+    if (link) {
+      const a = document.createElement("a");
+      a.href = link.href;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = link.text;
+      $("status").append(" ", a);
+    }
   }
 
   // ---------- pickers ----------
@@ -138,6 +146,7 @@
     }
     const res = await fetch(`${cfg.workerUrl}/route?path=${encodeURIComponent(path)}`);
     const body = await res.json().catch(() => ({}));
+    if (body.error === "VEXERE_HTTP_403") throw new Error("Vexere 目前擋掉了 VN-BUS 的查詢，車行時刻表暫時無法顯示。");
     if (!res.ok) throw new Error(`查詢失敗（${body.error || res.status}），請稍後再試。`);
     return body;
   }
@@ -162,7 +171,8 @@
       if (demo) q.set("demo", "1");
       history.replaceState(null, "", `?${q}`);
     } catch (err) {
-      setStatus(err.message, true);
+      // The route page itself still opens on Vexere, where the all-trips Shortcut can be run.
+      setStatus(err.message, true, { href: `https://vexere.com/en-US/${path}`, text: "直接到 Vexere 看這條路線 ↗" });
     } finally {
       $("go").disabled = false;
     }
