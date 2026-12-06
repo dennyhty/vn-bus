@@ -14,11 +14,31 @@
   </header>
   <main>
     <div id="status" class="status"></div>
+    <section id="placesCard" class="card" hidden>
+      <h3>用地點找最近的上車、下車點</h3>
+      <div class="places">
+        <form id="pickForm" class="place">
+          <label for="pickQ">上車地點</label>
+          <input id="pickQ" placeholder="例：Ben Thanh" autocomplete="off">
+          <button type="submit">搜尋</button>
+          <button type="button" id="locate2" title="用我現在的位置">📍 我的位置</button>
+          <div class="place-hits" id="pickHits"></div>
+        </form>
+        <form id="dropForm" class="place">
+          <label for="dropQ">下車地點</label>
+          <input id="dropQ" placeholder="例：Cho Vinh Long" autocomplete="off">
+          <button type="submit">搜尋</button>
+          <div class="place-hits" id="dropHits"></div>
+        </form>
+      </div>
+    </section>
     <section id="tripsCard" class="card" hidden>
       <h3>這次搜尋的班次</h3>
       <p class="sort-btns">
         <button type="button" id="sortTime">🕐 依出發時間</button>
-        <button type="button" id="sortNear">📍 依離我最近</button>
+        <button type="button" id="sortNear">📍 依上車點距離</button>
+        <button type="button" id="sortDrop">🏁 依下車點距離</button>
+        <button type="button" id="sortBoth" hidden>↔ 上下車合計距離</button>
       </p>
       <p id="tripsNote" class="note muted"></p>
       <ol id="tripList" class="trip-list"></ol>
@@ -35,7 +55,7 @@
     <section id="mapCard" class="card" hidden>
       <div class="toolbar">
         <button type="button" id="locate">📍 找離我最近的點</button>
-        <span class="legend"><span class="dot pickup"></span>上車 <span class="dot pickup-t"></span>上車接駁 <span class="dot dropoff"></span>下車 <span class="dot dropoff-t"></span>下車接駁 <span class="dot me"></span>我</span>
+        <span class="legend"><span class="dot pickup"></span>上車 <span class="dot pickup-t"></span>上車接駁 <span class="dot dropoff"></span>下車 <span class="dot dropoff-t"></span>下車接駁 <span class="dot me"></span>上車地點 <span class="dot dest"></span>下車地點</span>
       </div>
       <div id="nearest" class="nearest"></div>
       <div id="map" class="map"></div>
