@@ -45,6 +45,7 @@
   const trips = (data.trips || [data]).map(prepTrip);
   let cur = trips[0];
   let me = null;
+  let sortMode = "time"; // trip list order: "time" (departure) or "near" (nearest pickup, needs me)
 
   // Vexere gives ISO timestamps ("2026-10-28T13:30:00+07:00"); show just the clock time.
   function hhmm(t) {
@@ -95,8 +96,12 @@
     if (trips.length < 2) return;
     $("tripsCard").hidden = false;
     const rows = trips.map((t, i) => ({ t, i, np: nearest(t.picks) }));
-    if (me) rows.sort((a, b) => (a.np ? km(me, a.np) : 1e9) - (b.np ? km(me, b.np) : 1e9));
-    $("tripsNote").textContent = me ? "依離你最近的上車點排序。" : `共 ${trips.length} 班。按「找離我最近的點」可依最近的上車點排序。`;
+    const near = sortMode === "near" && me;
+    if (near) rows.sort((a, b) => (a.np ? km(me, a.np) : 1e9) - (b.np ? km(me, b.np) : 1e9));
+    else rows.sort((a, b) => (hhmm(a.t.dep) || "99").localeCompare(hhmm(b.t.dep) || "99") || a.i - b.i);
+    $("sortTime").classList.toggle("on", !near);
+    $("sortNear").classList.toggle("on", !!near);
+    $("tripsNote").textContent = `共 ${trips.length} 班，` + (near ? "依離你最近的上車點排序。" : "依出發時間排序。");
     $("tripList").innerHTML = rows
       .map(
         ({ t, i, np }) =>
@@ -185,6 +190,7 @@
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         me = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        sortMode = "near";
         $("locate").disabled = false;
         render(true);
         map?.setView([me.lat, me.lon], 12);
@@ -195,6 +201,16 @@
       },
       { enableHighAccuracy: true, timeout: 15000 },
     );
+  });
+
+  $("sortTime").addEventListener("click", () => {
+    sortMode = "time";
+    renderTripList();
+  });
+  $("sortNear").addEventListener("click", () => {
+    if (!me) return $("locate").click(); // locating switches the list to nearest-first
+    sortMode = "near";
+    renderTripList();
   });
 
   $("tripList").addEventListener("click", (e) => {
