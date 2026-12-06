@@ -241,7 +241,7 @@
     // The live store knows the date the page shows now; the URL and __NEXT_DATA__ can lag behind.
     var tag = document.createElement("script");
     tag.textContent = "(function(){try{var r=window.__NEXT_REDUX_STORE__.getState().routeReducer,f=(r.routeQuery||{}).filter||{};" +
-      "document.documentElement.setAttribute('data-vnbus-info',JSON.stringify({date:f.date||((r.trips||[])[0]||{}).departure_date||'',from:(r.from||{}).id||f.from||'',to:(r.to||{}).id||f.to||''}))}catch(e){}})();";
+      "document.documentElement.setAttribute('data-vnbus-info',JSON.stringify({date:f.date||((r.trips||[])[0]||{}).departure_date||''}))}catch(e){}})();";
     document.documentElement.appendChild(tag);
     tag.remove();
     var v = {};
@@ -252,8 +252,6 @@
     var d = String(v.date || ""), m;
     if ((m = /(\d{4})-(\d{2})-(\d{2})/.exec(d))) u.searchParams.set("date", m[3] + "-" + m[2] + "-" + m[1]);
     else if ((m = /(\d{2})-(\d{2})-(\d{4})/.exec(d))) u.searchParams.set("date", m[0]);
-    if (v.from && v.to && routeId(u.pathname) && routeId(u.pathname) !== v.from + "t" + v.to)
-      u.pathname = u.pathname.replace(/-\d+t\d+\.html/, "-" + v.from + "t" + v.to + ".html");
     return u.href;
   };
   var phone = function () {
@@ -275,20 +273,22 @@
 
   var trips = [];
   try { trips = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.initialState.routeReducer.trips || []; } catch (e) {}
+  // Undated route page, e.g. where Safari's "Request Desktop Website" lands (it lists tomorrow's trips):
+  // go back to the date the phone page was showing, if this Shortcut saved one a little earlier for the
+  // same route (route id like 161t1291; the slug before it can differ).
+  var saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
+  if (saved && Date.now() - saved.t < 30 * 60 * 1000 && routeId(saved.url) && routeId(saved.url) === routeId(location.pathname) &&
+      !new URLSearchParams(location.search).get("date")) {
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    say("正在打開 " + new URL(saved.url).searchParams.get("date") + " 的班次，頁面載入後請再跑一次這個捷徑。");
+    window.__vnbusRunning = false;
+    location.replace(saved.url);
+    return;
+  }
   var buttons = Array.prototype.slice.call(document.querySelectorAll("button.btn-detail"));
   if (!buttons.length) {
     if (trips.length && trips[0].tripCode) { phone(); return; } // phone layout
-    // Undated route page, e.g. where Safari's "Request Desktop Website" lands: go back to the date the
-    // phone page was showing, if this Shortcut saved one a little earlier for the same route.
-    var saved = null;
-    try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
-    if (saved && Date.now() - saved.t < 30 * 60 * 1000 && routeId(saved.url) === routeId(location.pathname) &&
-        saved.url !== location.href && !new URLSearchParams(location.search).get("date")) {
-      say("正在打開 " + new URL(saved.url).searchParams.get("date") + " 的班次，頁面載入後請再跑一次這個捷徑。");
-      window.__vnbusRunning = false;
-      location.replace(saved.url);
-      return;
-    }
     say("找不到班次。請確認這是有日期的 Vexere 搜尋結果頁。");
     window.__vnbusRunning = false;
     return;
