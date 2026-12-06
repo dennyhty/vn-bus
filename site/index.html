@@ -29,6 +29,18 @@
       <button type="submit" id="go">查詢</button>
     </form>
 
+    <form id="vxSearch" class="card">
+      <strong>直接到 Vexere 搜尋班次</strong>
+      <p class="note muted">用上面的出發地、目的地，加上日期和出發時間，打開 Vexere 的搜尋結果頁，接著跑捷徑「VN-BUS 全部班次」就好。請先在 Safari 把 vexere.com 設成「要求桌面版網站」（只要設一次）。</p>
+      <div class="vx-row">
+        <label>日期 <input type="date" id="vxDate" required></label>
+        <label>出發時間從 <select id="vxFrom"></select></label>
+        <label>到 <select id="vxTo"></select></label>
+        <button type="submit" id="vxGo">到 Vexere 搜尋 ↗</button>
+      </div>
+      <small class="muted">時間可以跨過午夜，例如 22:00 到 05:00。車行、價錢等其他條件，可以在 Vexere 頁面左邊再篩選。</small>
+    </form>
+
     <p id="status" class="status" role="status"></p>
 
     <section id="result" hidden>
