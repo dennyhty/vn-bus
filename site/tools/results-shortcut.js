@@ -141,12 +141,17 @@
     var list = function () { var s = state(); return (s && s.routeReducer && s.routeReducer.trips) || first; };
 
     // 1. Load every trip: the list grows when the page is scrolled to the bottom.
-    for (var still = 0, round = 0; still < 2 && round < 40; round++) {
+    // Loading can be slow: stop only after 3 rounds of 8 s each bring nothing new.
+    for (var still = 0, round = 0; still < 3 && round < 40; round++) {
       var had = list().length;
       tell("載入全部班次…（目前 " + had + " 班）");
       window.scrollTo(0, document.documentElement.scrollHeight);
       var grew = false;
-      for (var w = 0; w < 40 && !grew; w++) { await sleep(100); grew = list().length > had; }
+      for (var w = 0; w < 80 && !grew; w++) {
+        await sleep(100);
+        grew = list().length > had;
+        if (w % 20 === 19) window.scrollTo(0, document.documentElement.scrollHeight); // nudge again
+      }
       still = grew ? 0 : still + 1;
     }
     window.scrollTo(0, 0);
@@ -159,7 +164,7 @@
     var pin = new URL(location.href);
     pin.searchParams.delete("pinned_trips");
     pin.hash = "";
-    var out = [], failed = 0, stopped = "";
+    var out = [], failed = 0, calling = 0, stopped = "";
     var pts = function (list) {
       return (list || []).filter(function (p) { return !p.hidden; }).map(function (p) {
         var a = p.areaDetail || {};
@@ -170,6 +175,8 @@
     };
     for (var i = 0; i < trips.length; i++) {
       var t = trips[i];
+      // Phone-booking trips ("Call" instead of "Book") have no stop list on their booking page.
+      if (t.bookingType === "CALLING") { calling++; continue; }
       tell("讀取第 " + (i + 1) + " / " + trips.length + " 班的上下車點…");
       var path = "/" + lang + "/ticketbooking/" + t.tripCode + "/ONLINE/" + (t.fareLarge || t.fare || 0) + "/1/" + areas.join("/") +
         "?config=ONLINE&available_seats=" + (t.numberSeatAvailable || 0);
@@ -197,7 +204,7 @@
     var el = document.createElement("script");
     el.type = "application/json";
     el.id = "vnbus-mobile-result";
-    el.textContent = JSON.stringify({ trips: out, total: trips.length, failed: failed, stopped: stopped });
+    el.textContent = JSON.stringify({ trips: out, total: trips.length, failed: failed, calling: calling, stopped: stopped });
     root.appendChild(el);
   };
 
@@ -221,7 +228,7 @@
     if (!r.trips.length) { say("沒有讀到任何班次的上下車點。" + (r.stopped || "請重新整理這一頁再試一次。")); window.__vnbusRunning = false; return; }
     await finish({ v: 2, url: location.href, date: new URLSearchParams(location.search).get("date") || "", trips: r.trips },
       "完成：讀到 " + r.trips.length + " / " + r.total + " 班的上下車點，共 " + Math.round((Date.now() - start) / 1000) + " 秒。" +
-      (r.stopped ? " " + r.stopped + "。" : r.failed ? " 有 " + r.failed + " 班讀不到。" : ""));
+      (r.stopped ? " " + r.stopped + "。" : (r.calling ? " 有 " + r.calling + " 班是電話訂位，Vexere 沒有提供上下車點。" : "") + (r.failed ? " 有 " + r.failed + " 班讀不到。" : "")));
   };
 
   var trips = [];
@@ -330,7 +337,7 @@
       var had = count();
       say("載入更多班次…（目前 " + had + " 班）");
       seeMore.click();
-      if (!(await waitFor(function () { return count() > had; }, 6000))) break;
+      if (!(await waitFor(function () { return count() > had; }, 10000))) break;
     }
     buttons = Array.prototype.slice.call(document.querySelectorAll("button.btn-detail"));
     // Close any Details left open, so each click below opens its trip.
