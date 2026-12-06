@@ -161,3 +161,12 @@ fieldset.range select { min-height: 34px; padding: 4px 6px; }
 .trip-list .meta { display: block; font-size: .85rem; }
 .sort-btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
 .sort-btns button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+.places { display: grid; gap: 8px; margin: 0 0 8px; }
+.place { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.place label { flex: 0 0 4.5em; font-size: .9rem; color: var(--muted); }
+.place input { flex: 1 1 10em; min-width: 0; }
+.place-hits { flex: 1 1 100%; font-size: .85rem; color: var(--muted); }
+.place-hits button { min-height: 32px; padding: 4px 8px; margin: 2px 4px 2px 0; font-size: .85rem; text-align: left; }
+.place-hits button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.dot.dest { background: #7b3fd6; }

@@ -44,8 +44,11 @@
   // One trip (v1, from tools/trip-shortcut.js) or a whole results page (v2, tools/results-shortcut.js).
   const trips = (data.trips || [data]).map(prepTrip);
   let cur = trips[0];
-  let me = null;
-  let sortMode = "time"; // trip list order: "time" (departure) or "near" (nearest pickup, needs me)
+  let me = null; // where to get on: GPS position or a searched place
+  let dest = null; // where to get off: a searched place
+  // Trip list order: "time" (departure), "near" (pickup closest to me), "drop" (drop-off closest to
+  // dest) or "both" (the two distances added up).
+  let sortMode = "time";
 
   // Vexere gives ISO timestamps ("2026-10-28T13:30:00+07:00"); show just the clock time.
   function hhmm(t) {
@@ -75,7 +78,7 @@
   const COLORS = { pickup: ["#1a9b5a", "#8fd19e"], dropoff: ["#d64545", "#f4a259"] };
   const color = (p) => COLORS[p.kind][p.transfer ? 1 : 0];
   const tag = (p) => (p === cur.depart ? "發車點" : p === cur.arrive ? "到站點" : p.transfer ? "接駁" : "");
-  const nearest = (points) => (me ? points.filter((p) => p.lat).sort((a, b) => km(me, a) - km(me, b))[0] : null);
+  const nearest = (points, ref = me) => (ref ? points.filter((p) => p.lat).sort((a, b) => km(ref, a) - km(ref, b))[0] : null);
   const backUrl = (t) => (/^https:\/\/([a-z0-9-]+\.)?vexere\.com\//.test(t.url || data.url || "") ? t.url || data.url : "");
 
   // ---------- trip summary ----------
@@ -95,19 +98,27 @@
   function renderTripList() {
     if (trips.length < 2) return;
     $("tripsCard").hidden = false;
-    const rows = trips.map((t, i) => ({ t, i, np: nearest(t.picks) }));
-    const near = sortMode === "near" && me;
-    if (near) rows.sort((a, b) => (a.np ? km(me, a.np) : 1e9) - (b.np ? km(me, b.np) : 1e9));
+    const rows = trips.map((t, i) => {
+      const np = nearest(t.picks, me);
+      const nd = nearest(t.drops, dest);
+      const dp = np ? km(me, np) : 1e9;
+      const dd = nd ? km(dest, nd) : 1e9;
+      return { t, i, np, nd, dist: { near: dp, drop: dd, both: dp + dd } };
+    });
+    const mode = (sortMode === "near" && me) || (sortMode === "drop" && dest) || (sortMode === "both" && me && dest) ? sortMode : "time";
+    if (mode !== "time") rows.sort((a, b) => a.dist[mode] - b.dist[mode] || a.i - b.i);
     else rows.sort((a, b) => (hhmm(a.t.dep) || "99").localeCompare(hhmm(b.t.dep) || "99") || a.i - b.i);
-    $("sortTime").classList.toggle("on", !near);
-    $("sortNear").classList.toggle("on", !!near);
-    $("tripsNote").textContent = `共 ${trips.length} 班，` + (near ? "依離你最近的上車點排序。" : "依出發時間排序。");
+    [["sortTime", "time"], ["sortNear", "near"], ["sortDrop", "drop"], ["sortBoth", "both"]].forEach(([id, m]) => $(id).classList.toggle("on", mode === m));
+    $("sortBoth").hidden = !(me && dest);
+    const how = { time: "依出發時間排序。", near: "依離上車地點最近的上車點排序。", drop: "依離下車地點最近的下車點排序。", both: "依上車和下車的距離合計排序。" };
+    $("tripsNote").textContent = `共 ${trips.length} 班，` + how[mode];
     $("tripList").innerHTML = rows
       .map(
-        ({ t, i, np }) =>
+        ({ t, i, np, nd }) =>
           `<li data-t="${i}" class="${t === cur ? "sel" : ""}"><b>${esc(hhmm(t.dep))} → ${esc(hhmm(t.arr))}</b> ${esc(t.op)} <span class="fare">${vnd(t.fare)}</span>` +
           `<span class="meta">${[t.veh, t.seats != null && `剩 ${t.seats} 位`, `${t.p.length} 個上車點`].filter(Boolean).map(esc).join("｜")}</span>` +
           (np ? `<span class="meta">最近上車：${esc(np.time)} ${esc(np.name)}（${fmtKm(km(me, np))}）</span>` : "") +
+          (nd ? `<span class="meta">最近下車：${esc(nd.time)} ${esc(nd.name)}（${fmtKm(km(dest, nd))}）</span>` : "") +
           `</li>`,
       )
       .join("");
@@ -115,6 +126,7 @@
 
   // ---------- map ----------
   $("mapCard").hidden = false;
+  $("placesCard").hidden = false;
   // The stop lists still work if the map library fails to load.
   const map = window.L ? L.map("map") : null;
   if (map)
@@ -145,7 +157,8 @@
         .addTo(layers);
       bounds.push([p.lat, p.lon]);
     });
-    if (me) L.circleMarker([me.lat, me.lon], { radius: 8, color: "#fff", weight: 3, fillColor: "#0b6bcb", fillOpacity: 1 }).bindPopup("我的位置").addTo(layers);
+    if (me) L.circleMarker([me.lat, me.lon], { radius: 8, color: "#fff", weight: 3, fillColor: "#0b6bcb", fillOpacity: 1 }).bindPopup(`上車地點：${esc(me.label || "我的位置")}`).addTo(layers);
+    if (dest) L.circleMarker([dest.lat, dest.lon], { radius: 8, color: "#fff", weight: 3, fillColor: "#7b3fd6", fillOpacity: 1 }).bindPopup(`下車地點：${esc(dest.label)}`).addTo(layers);
     if (!keepView && bounds.length) map.fitBounds(bounds, { padding: [20, 20] });
     else if (!bounds.length) map.setView([10.8, 106.7], 7);
   }
@@ -155,7 +168,10 @@
 
     const list = (points) =>
       points
-        .map((p) => ({ p, d: me && p.lat ? km(me, p) : null }))
+        .map((p) => {
+          const ref = p.kind === "pickup" ? me : dest;
+          return { p, d: ref && p.lat ? km(ref, p) : null };
+        })
         .map(
           ({ p, d }) =>
             `<li data-i="${cur.all.indexOf(p)}">${label(p)}${d != null ? `<span class="dist">${fmtKm(d)}</span>` : ""} ${gmapsLink(p)}<span class="vi">${esc(p.addr)}</span></li>`,
@@ -165,13 +181,13 @@
     $("dropList").innerHTML = list(cur.drops);
     renderTripList();
 
-    if (me) {
-      const np = nearest(cur.picks);
-      const nd = nearest(cur.drops);
-      $("nearest").textContent = [np && `最近的上車點：${np.time} ${np.name}（${fmtKm(km(me, np))}）`, nd && `最近的下車點：${nd.time} ${nd.name}（${fmtKm(km(me, nd))}）`]
-        .filter(Boolean)
-        .join("　");
-    }
+    // Without a drop-off place, the drop-off nearest the pickup place is shown, as before.
+    const dref = dest || me;
+    const np = nearest(cur.picks, me);
+    const nd = nearest(cur.drops, dref);
+    $("nearest").textContent = [np && `最近的上車點：${np.time} ${np.name}（${fmtKm(km(me, np))}）`, nd && `最近的下車點：${nd.time} ${nd.name}（${fmtKm(km(dref, nd))}）`]
+      .filter(Boolean)
+      .join("　");
   }
 
   document.querySelector(".points").addEventListener("click", (e) => {
@@ -184,32 +200,95 @@
     $("map").scrollIntoView({ behavior: "smooth", block: "center" });
   });
 
-  $("locate").addEventListener("click", () => {
+  function locate() {
     if (!navigator.geolocation) return setStatus("這個瀏覽器不支援定位。", true);
-    $("locate").disabled = true;
+    $("locate").disabled = $("locate2").disabled = true;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        me = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        me = { lat: pos.coords.latitude, lon: pos.coords.longitude, label: "我的位置" };
+        $("pickQ").value = "";
+        $("pickHits").textContent = "用我現在的位置。";
         sortMode = "near";
-        $("locate").disabled = false;
+        $("locate").disabled = $("locate2").disabled = false;
         render(true);
         map?.setView([me.lat, me.lon], 12);
       },
       (err) => {
-        $("locate").disabled = false;
+        $("locate").disabled = $("locate2").disabled = false;
         setStatus(`無法取得位置：${err.message}`, true);
       },
       { enableHighAccuracy: true, timeout: 15000 },
     );
-  });
+  }
+  $("locate").addEventListener("click", locate);
+  $("locate2").addEventListener("click", locate);
+
+  // ---------- place search (OpenStreetMap Nominatim, only when the person presses Search) ----------
+  async function searchPlace(q) {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=vn&accept-language=vi,en&q=${encodeURIComponent(q)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()).map((h) => ({ lat: Number(h.lat), lon: Number(h.lon), label: h.display_name }));
+  }
+  function placeForm(formId, inputId, hitsId, set, mode) {
+    const box = $(hitsId);
+    let found = [];
+    const choose = (i) => {
+      set(found[i]);
+      box.querySelectorAll("button").forEach((b, j) => b.classList.toggle("on", i === j));
+      sortMode = mode === "drop" && me ? "both" : mode === "near" && dest ? "both" : mode;
+      setStatus("");
+      render(true);
+      map?.setView([found[i].lat, found[i].lon], 13);
+    };
+    $(formId).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const q = $(inputId).value.trim();
+      if (!q) {
+        set(null);
+        box.textContent = "";
+        return render(true);
+      }
+      box.textContent = "搜尋中…";
+      try {
+        found = await searchPlace(q);
+      } catch (err) {
+        box.textContent = `搜尋失敗（${err.message}），請稍後再試。`;
+        return;
+      }
+      if (!found.length) {
+        box.textContent = "找不到這個地點，換個寫法試試（越南文、英文，或加上區、省名）。";
+        return;
+      }
+      box.innerHTML =
+        found.map((h, i) => `<button type="button" data-i="${i}">${esc(h.label.split(",").slice(0, 3).join(","))}</button>`).join("") +
+        (found.length > 1 ? "<br>如果不是第一個，請點正確的地點。" : "");
+      choose(0);
+    });
+    box.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-i]");
+      if (b) choose(Number(b.dataset.i));
+    });
+  }
+  placeForm("pickForm", "pickQ", "pickHits", (p) => (me = p), "near");
+  placeForm("dropForm", "dropQ", "dropHits", (p) => (dest = p), "drop");
 
   $("sortTime").addEventListener("click", () => {
     sortMode = "time";
     renderTripList();
   });
   $("sortNear").addEventListener("click", () => {
-    if (!me) return $("locate").click(); // locating switches the list to nearest-first
+    if (!me) return $("pickQ").focus(), setStatus("先在「上車地點」搜尋一個地點，或按「📍 我的位置」。");
     sortMode = "near";
+    renderTripList();
+  });
+  $("sortDrop").addEventListener("click", () => {
+    if (!dest) return $("dropQ").focus(), setStatus("先在「下車地點」搜尋一個地點。");
+    sortMode = "drop";
+    renderTripList();
+  });
+  $("sortBoth").addEventListener("click", () => {
+    sortMode = "both";
     renderTripList();
   });
 
