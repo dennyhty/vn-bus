@@ -172,7 +172,10 @@
       history.replaceState(null, "", `?${q}`);
     } catch (err) {
       // The route page itself still opens on Vexere, where the all-trips Shortcut can be run.
-      setStatus(err.message, true, { href: `https://vexere.com/en-US/${path}`, text: "直接到 Vexere 看這條路線 ↗" });
+      // Keep a date in the link: without ?date= the address bar stays undated, and switching Safari to
+      // the desktop layout then loses the day picked on the page.
+      const [y, m, day] = ($("liveDate").value || vietnamToday()).split("-");
+      setStatus(err.message, true, { href: `https://vexere.com/en-US/${path}?date=${day}-${m}-${y}`, text: "直接到 Vexere 看這條路線 ↗" });
     } finally {
       $("go").disabled = false;
     }

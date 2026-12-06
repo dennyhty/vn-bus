@@ -231,11 +231,64 @@
       (r.stopped ? " " + r.stopped + "。" : (r.calling ? " 有 " + r.calling + " 班是電話訂位，Vexere 沒有提供上下車點。" : "") + (r.failed ? " 有 " + r.failed + " 班讀不到。" : "")));
   };
 
+  // ---------- phone layout: offer the desktop layout first ----------
+  // The desktop layout reads every trip (phone-booking ones too) with English names in seconds, but
+  // switching Safari to it can lose the date. So put the date the page shows into the address bar and
+  // remember it; the undated-page branch below brings it back.
+  var KEY = "vnbus-dated";
+  var routeId = function (path) { var m = /-(\d+t\d+)\.html/.exec(path || ""); return m ? m[1] : ""; };
+  var datedURL = function () {
+    // The live store knows the date the page shows now; the URL and __NEXT_DATA__ can lag behind.
+    var tag = document.createElement("script");
+    tag.textContent = "(function(){try{var r=window.__NEXT_REDUX_STORE__.getState().routeReducer,f=(r.routeQuery||{}).filter||{};" +
+      "document.documentElement.setAttribute('data-vnbus-info',JSON.stringify({date:f.date||((r.trips||[])[0]||{}).departure_date||''}))}catch(e){}})();";
+    document.documentElement.appendChild(tag);
+    tag.remove();
+    var v = {};
+    try { v = JSON.parse(document.documentElement.getAttribute("data-vnbus-info") || "{}"); } catch (e) {}
+    document.documentElement.removeAttribute("data-vnbus-info");
+    if (!v.date) try { v.date = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.initialState.routeReducer.routeQuery.filter.date; } catch (e) {}
+    var u = new URL(location.href);
+    var d = String(v.date || ""), m;
+    if ((m = /(\d{4})-(\d{2})-(\d{2})/.exec(d))) u.searchParams.set("date", m[3] + "-" + m[2] + "-" + m[1]);
+    else if ((m = /(\d{2})-(\d{2})-(\d{4})/.exec(d))) u.searchParams.set("date", m[0]);
+    return u.href;
+  };
+  var phone = function () {
+    var url = datedURL();
+    if (new URL(url).searchParams.get("date")) {
+      if (url !== location.href) try { history.replaceState(history.state, "", url); } catch (e) {}
+      try { localStorage.setItem(KEY, JSON.stringify({ url: url, t: Date.now() })); } catch (e) {}
+    }
+    say("建議改用電腦版，比較快，也讀得到全部班次：點網址列左邊的「大小」按鈕 →「要求桌面版網站」，頁面重新載入後再跑一次這個捷徑。" +
+      "也可以按下面的按鈕直接用手機版讀（約 1 分鐘，電話訂位的班次讀不到）。");
+    btn.textContent = "用手機版直接讀";
+    btn.style.display = "block";
+    btn.onclick = function () {
+      btn.style.display = "none";
+      btn.textContent = "在 VN-BUS 打開（新分頁）";
+      runMobile();
+    };
+  };
+
   var trips = [];
   try { trips = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.initialState.routeReducer.trips || []; } catch (e) {}
+  // Undated route page, e.g. where Safari's "Request Desktop Website" lands (it lists tomorrow's trips):
+  // go back to the date the phone page was showing, if this Shortcut saved one a little earlier for the
+  // same route (route id like 161t1291; the slug before it can differ).
+  var saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
+  if (saved && Date.now() - saved.t < 30 * 60 * 1000 && routeId(saved.url) && routeId(saved.url) === routeId(location.pathname) &&
+      !new URLSearchParams(location.search).get("date")) {
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    say("正在打開 " + new URL(saved.url).searchParams.get("date") + " 的班次，頁面載入後請再跑一次這個捷徑。");
+    window.__vnbusRunning = false;
+    location.replace(saved.url);
+    return;
+  }
   var buttons = Array.prototype.slice.call(document.querySelectorAll("button.btn-detail"));
   if (!buttons.length) {
-    if (trips.length && trips[0].tripCode) { runMobile(); return; } // phone layout
+    if (trips.length && trips[0].tripCode) { phone(); return; } // phone layout
     say("找不到班次。請確認這是有日期的 Vexere 搜尋結果頁。");
     window.__vnbusRunning = false;
     return;
