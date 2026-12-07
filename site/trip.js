@@ -224,11 +224,94 @@
   $("locate2").addEventListener("click", locate);
 
   // ---------- place search (OpenStreetMap Nominatim, only when the person presses Search) ----------
-  async function searchPlace(q) {
-    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=vn&accept-language=vi,en&q=${encodeURIComponent(q)}`;
+  // ---------- Plus Codes (Open Location Code), decoded locally, no Google API ----------
+  const OLC = "23456789CFGHJMPQRVWX";
+  const PLUS_RE = /^([0-9A-Z]{2,8}0*\+[0-9A-Z]{0,})(?:\s+(.+))?$/i;
+  // Returns the centre of a full Plus Code, or null when the text is not a valid full code.
+  function olcDecode(code) {
+    code = code.toUpperCase();
+    const [head, tail = ""] = code.split("+");
+    if (head.length % 2 || head.length < 2 || head.length > 8 || code.split("+").length !== 2) return null;
+    const digits = head.replace(/0+$/, "") + tail;
+    if (digits.length < 2 || [...digits].some((c) => !OLC.includes(c)) || /0/.test(head.replace(/0+$/, ""))) return null;
+    let lat = 0, lng = 0, res = 20;
+    const pairs = Math.min(digits.length, 10);
+    for (let i = 0; i < pairs; i += 2) {
+      lat += OLC.indexOf(digits[i]) * res;
+      lng += OLC.indexOf(digits[i + 1] ?? "2") * res;
+      if (i + 2 < pairs) res /= 20;
+    }
+    let latSize = res, lngSize = res;
+    if (digits.length > 10) {
+      let rows = 5, cols = 4, lh = res / 5, lw = res / 4;
+      for (let i = 10; i < Math.min(digits.length, 15); i++) {
+        const v = OLC.indexOf(digits[i]);
+        lat += Math.floor(v / 4) * lh;
+        lng += (v % 4) * lw;
+        latSize = lh; lngSize = lw;
+        lh /= rows; lw /= cols;
+      }
+    }
+    // digits were built from the pair grid with lat/lng offsets by -90/-180 still to apply
+    return { lat: lat - 90 + latSize / 2, lon: lng - 180 + lngSize / 2 };
+  }
+  // A short code ("QMGC+4M", 4 to 6 digits before the +) borrows its missing leading digits from a nearby reference point.
+  function olcRecover(code, ref) {
+    code = code.toUpperCase();
+    const [head] = code.split("+");
+    const missing = 8 - head.length;
+    if (missing <= 0) return olcDecode(code);
+    const prefixFor = (lat, lng) => {
+      let latv = Math.floor((lat + 90) * 400), lngv = Math.floor((lng + 180) * 400);
+      const chars = [];
+      for (let i = 0; i < 4; i++) {
+        chars.unshift(OLC[latv % 20], OLC[lngv % 20]);
+        latv = Math.floor(latv / 20);
+        lngv = Math.floor(lngv / 20);
+      }
+      return chars.slice(0, missing).join("");
+    };
+    const cand = olcDecode(prefixFor(ref.lat, ref.lon) + code);
+    if (!cand) return null;
+    // Shift by one cell of the replaced block when the nearest match is in a neighbouring block.
+    const block = missing === 2 ? 20 : missing === 4 ? 1 : 0.05;
+    let { lat, lon } = cand;
+    if (lat - ref.lat > block / 2) lat -= block;
+    else if (ref.lat - lat > block / 2) lat += block;
+    if (lon - ref.lon > block / 2) lon -= block;
+    else if (ref.lon - lon > block / 2) lon += block;
+    return { lat, lon };
+  }
+  function parseLatLng(q) {
+    const m = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(q);
+    if (!m) return null;
+    const lat = Number(m[1]), lon = Number(m[2]);
+    return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null;
+  }
+  const centroid = (pts) => (pts.length ? { lat: pts.reduce((a, p) => a + p.lat, 0) / pts.length, lon: pts.reduce((a, p) => a + p.lon, 0) / pts.length } : null);
+  const nominatim = async (q, limit) => {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&countrycodes=vn&accept-language=vi,en&q=${encodeURIComponent(q)}`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()).map((h) => ({ lat: Number(h.lat), lon: Number(h.lon), label: h.display_name }));
+  };
+  // mode "near" = the pickup box, "drop" = the drop-off box: a short Plus Code is placed near that box's stops.
+  async function searchPlace(q, mode) {
+    const ll = parseLatLng(q);
+    if (ll) return [{ ...ll, label: `座標 ${ll.lat}, ${ll.lon}` }];
+    const m = PLUS_RE.exec(q.trim());
+    if (m) {
+      const code = m[1].toUpperCase();
+      const short = code.split("+")[0].length < 8;
+      let ref = null;
+      if (short && m[2]) ref = (await nominatim(m[2], 1))[0] || null;
+      if (short && !ref) ref = centroid(trips.flatMap((t) => (mode === "drop" ? t.drops : t.picks)));
+      if (short && !ref && me) ref = me;
+      const p = short ? (ref ? olcRecover(code, ref) : null) : olcDecode(code);
+      if (p) return [{ ...p, label: `Plus Code ${code}` }];
+      if (/\+/.test(q) && !m[2]) throw new Error("Plus Code 格式不正確");
+    }
+    return nominatim(q, 5);
   }
   function placeForm(formId, inputId, hitsId, set, mode) {
     const box = $(hitsId);
@@ -251,7 +334,7 @@
       }
       box.textContent = "搜尋中…";
       try {
-        found = await searchPlace(q);
+        found = await searchPlace(q, mode);
       } catch (err) {
         box.textContent = `搜尋失敗（${err.message}），請稍後再試。`;
         return;
